@@ -70,9 +70,19 @@
     <!-- Πελάτες & Τραπέζια -->
         <div class="card card-accent-primary">
           <h3 class="card-title">👥 Πελάτες & Τραπέζια</h3>
+          <div class="panel stack" style="margin-bottom:16px;">
+            <span class="panel-label">📊 Excel (μία στήλη: Πελάτης / Τραπέζι)</span>
+            <div class="row" style="flex-wrap:wrap;">
+              <button class="btn btn-ghost" onclick="exportCustomersExcel()">⬇️ Εξαγωγή</button>
+              <button class="btn btn-ghost" onclick="downloadCustomersTemplate()">📄 Πρότυπο</button>
+              <button class="btn" onclick="document.getElementById('cust-excel-file').click()">⬆️ Εισαγωγή</button>
+              <input type="file" id="cust-excel-file" accept=".xlsx,.xls,.csv" style="display:none;" onchange="importCustomersExcel(this)">
+            </div>
+            <div class="muted" style="font-size:0.8rem;">Η εισαγωγή προσθέτει μόνο τα νέα ονόματα· όσα υπάρχουν ήδη παραλείπονται και δεν διαγράφεται τίποτα.</div>
+          </div>
           <div id="customers-list" class="tag-list"></div>
           <div class="row">
-            <input type="text" id="cust-name" placeholder="π.χ. Τραπέζι 5">
+            <input type="text" id="cust-name" placeholder="π.χ. Τραπέζι 5" onkeydown="if(event.key==='Enter')addCustomer()">
             <button class="btn btn-success" onclick="addCustomer()">+ Προσθήκη</button>
           </div>
         </div>
@@ -351,8 +361,9 @@
     };
 
     window.addCustomer = async function() {
-      const name = document.getElementById('cust-name').value;
-      if(name && !customers.includes(name)) {
+      const name = document.getElementById('cust-name').value.trim();
+      if (name && customers.some(c => normKey(c) === normKey(name))) { alert('Υπάρχει ήδη καταχώρηση με αυτό το όνομα.'); return; }
+      if(name) {
         customers.push(name);
         try {
           await setDoc(doc(db, "pos_settings", "general"), { customers: customers }, { merge: true });
@@ -488,6 +499,61 @@
     };
 
 
+
+    // ===== Excel: εισαγωγή / εξαγωγή πελατών & τραπεζιών =====
+    function saveCustomersWorkbook(names, filename) {
+      const ws = XLSX.utils.aoa_to_sheet([['Πελάτης / Τραπέζι'], ...names.map(n => [n])]);
+      ws['!cols'] = [{ wch: 34 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Πελάτες');
+      XLSX.writeFile(wb, filename);
+    }
+
+    window.exportCustomersExcel = function() {
+      if (!customers.length) return alert('Δεν υπάρχουν πελάτες / τραπέζια για εξαγωγή.');
+      saveCustomersWorkbook(customers, 'pelates_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+    };
+
+    window.downloadCustomersTemplate = function() {
+      saveCustomersWorkbook(['Τραπέζι 1', 'Τραπέζι 2', 'Παραλαβή'], 'protypo_pelaton.xlsx');
+    };
+
+    window.importCustomersExcel = async function(input) {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      try {
+        const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '', blankrows: false });
+        if (!rows.length) return alert('Το αρχείο είναι άδειο.');
+
+        // Παράλειψη επικεφαλίδας αν υπάρχει
+        const h = normKey(rows[0][0]);
+        const hasHeader = ['πελατ', 'τραπεζ', 'ονομα', 'name', 'customer', 'table'].some(k => h.startsWith(k)) && !/\d/.test(h);
+        const names = rows.slice(hasHeader ? 1 : 0).map(r => String(r[0] ?? '').trim()).filter(Boolean);
+        if (!names.length) return alert('Δεν βρέθηκαν ονόματα στην πρώτη στήλη.');
+
+        const seen = new Set(customers.map(normKey));
+        const toAdd = [];
+        let dup = 0;
+        names.forEach(n => {
+          const k = normKey(n);
+          if (!k || seen.has(k)) { dup++; return; }
+          seen.add(k);
+          toAdd.push(n);
+        });
+        if (!toAdd.length) return alert('Όλα τα ονόματα υπάρχουν ήδη. Δεν προστέθηκε τίποτα.');
+
+        const preview = toAdd.slice(0, 8).join(', ') + (toAdd.length > 8 ? '…' : '');
+        if (!confirm('Εισαγωγή από Excel:\n• Νέες καταχωρήσεις: ' + toAdd.length + ' (' + preview + ')\n• Υπάρχουν ήδη (παραλείπονται): ' + dup + '\n\nΣυνέχεια;')) return;
+
+        await setDoc(doc(db, "pos_settings", "general"), { customers: [...customers, ...toAdd] }, { merge: true });
+        alert('Ολοκληρώθηκε! Προστέθηκαν ' + toAdd.length + ' πελάτες / τραπέζια.');
+      } catch (e) {
+        console.error(e);
+        alert('Σφάλμα κατά την εισαγωγή: ' + (e.message || e));
+      }
+    };
 
     // ===== Σειρά κατηγοριών & προϊόντων =====
     function sortProducts(list) {
