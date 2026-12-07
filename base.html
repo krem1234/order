@@ -110,6 +110,7 @@
             <option value="ALL">Όλες</option>
             <option value="active">Ενεργές</option>
             <option value="done">Ολοκληρωμένες</option>
+            <option value="cancelled">Ακυρωμένες</option>
           </select>
         </div>
         <div>
@@ -180,6 +181,7 @@
     };
     const orderNo = (o) => String(o.id ?? '').slice(-4);
     const isDone = (o) => o.status === 'Ολοκληρωμένη';
+    const isCancelled = (o) => o.status === 'Ακυρωμένη';
 
     // ---------- Listeners ----------
     onSnapshot(doc(db, "pos_settings", "general"), (docSnap) => {
@@ -214,7 +216,7 @@
       if (!container) return;
       container.innerHTML = '';
 
-      const activeOrders = allOrders.filter(o => !isDone(o));
+      const activeOrders = allOrders.filter(o => !isDone(o) && !isCancelled(o));
       document.getElementById('orders-count').innerText = activeOrders.length;
 
       if (activeOrders.length === 0) {
@@ -233,6 +235,7 @@
             <span class="order-total">Σύνολο: ${money(o.total)}</span>
             <div class="order-actions">
               <button class="btn btn-ghost" onclick="window.printThermal('${o.firestoreId}')">🖨️ Εκτύπωση</button>
+              <button class="btn btn-danger" onclick="window.cancelOrder('${o.firestoreId}')">🚫 Ακύρωση</button>
               <button class="btn btn-success" onclick="window.finishOrder('${o.firestoreId}')">✅ Τέλος</button>
             </div>
           </div>
@@ -258,6 +261,34 @@
         } catch (e) {
           console.error("Error finishing order: ", e);
         }
+      }
+    };
+
+    // Ακύρωση παραγγελίας (λάθος παραγγελία): δεν διαγράφεται, αλλά δεν υπολογίζεται στα σύνολα και χάνεται από την κουζίνα
+    window.cancelOrder = async function(firestoreId) {
+      const o = allOrders.find(x => x.firestoreId === firestoreId);
+      if (!o) return;
+      const msg = 'Ακύρωση παραγγελίας #' + orderNo(o) + ' (' + (o.customer || '') + ') αξίας ' + money(o.total) + ';\n\n' +
+        'Η παραγγελία δεν θα υπολογίζεται στα σύνολα και δεν θα εμφανίζεται στην κουζίνα.\n\nΕίσαι σίγουρος;';
+      if (!confirm(msg)) return;
+      try {
+        await updateDoc(doc(db, "pos_orders", firestoreId), { status: 'Ακυρωμένη', cancelledAt: new Date().toISOString(), cancelledBy: me.name || me.email || '' });
+      } catch (e) {
+        console.error('Error cancelling order: ', e);
+        alert('Δεν ήταν δυνατή η ακύρωση. Δοκίμασε ξανά.');
+      }
+    };
+
+    // Επαναφορά ακυρωμένης παραγγελίας (αν ακυρώθηκε κατά λάθος)
+    window.restoreOrder = async function(firestoreId) {
+      const o = allOrders.find(x => x.firestoreId === firestoreId);
+      if (!o) return;
+      if (!confirm('Επαναφορά της ακυρωμένης παραγγελίας #' + orderNo(o) + ' (' + (o.customer || '') + ') ;\n\nΘα ξαναμπεί στα σύνολα. Είσαι σίγουρος;')) return;
+      try {
+        await updateDoc(doc(db, "pos_orders", firestoreId), { status: 'Ενεργή', cancelledAt: null, cancelledBy: null });
+      } catch (e) {
+        console.error('Error restoring order: ', e);
+        alert('Δεν ήταν δυνατή η επαναφορά. Δοκίμασε ξανά.');
       }
     };
 
@@ -314,6 +345,7 @@
       const pdaBreakdown = {};
 
       allOrders.forEach(o => {
+        if (isCancelled(o)) return;
         const d = orderDate(o) || new Date();
         if (dateFrom && d < dateFrom) return;
         if (dateTo && d > dateTo) return;
@@ -598,6 +630,7 @@
       let grandTotal = 0, grandOrders = 0;
 
       allOrders.forEach(o => {
+        if (isCancelled(o)) return;
         const d = orderDate(o) || new Date();
         if (dateFrom && d < dateFrom) return;
         if (dateTo && d > dateTo) return;
@@ -751,8 +784,9 @@
         if (dateTo && d && d > dateTo) return false;
         if (customer !== 'ALL' && o.customer !== customer) return false;
         if (pda !== 'ALL' && pdaName(o) !== pda) return false;
-        if (status === 'active' && isDone(o)) return false;
+        if (status === 'active' && (isDone(o) || isCancelled(o))) return false;
         if (status === 'done' && !isDone(o)) return false;
+        if (status === 'cancelled' && !isCancelled(o)) return false;
         if (q) {
           const hay = norm([o.id, o.customer, o.pdaName, ...(o.items || []).flatMap(i => [i.name, ...(i.mods || [])])].join(' '));
           if (!hay.includes(q)) return false;
@@ -760,7 +794,7 @@
         return true;
       });
 
-      const total = list.reduce((a, o) => a + Number(o.total || 0), 0);
+      const total = list.reduce((a, o) => a + (isCancelled(o) ? 0 : Number(o.total || 0)), 0);
       document.getElementById('hist-count').innerText = list.length;
       document.getElementById('hist-total').innerText = money(total);
 
@@ -772,6 +806,7 @@
 
       el.innerHTML = list.slice(0, HIST_LIMIT).map(o => {
         const done = isDone(o);
+        const cancelled = isCancelled(o);
         const kitchenReady = o.kitchenStatus === 'Έτοιμο';
         return `
           <details class="hist-row" ${openHist.has(o.firestoreId) ? 'open' : ''} ontoggle="window.histToggle('${o.firestoreId}', this.open)">
@@ -781,14 +816,21 @@
                 <strong>${esc(o.customer)}</strong>
                 <small>🕒 ${esc(fmtDateTime(o))} · 👤 ${esc(pdaName(o))}</small>
               </span>
-              <span class="badge ${done ? 'badge-success' : 'badge-warning'}">${done ? 'Ολοκληρωμένη' : 'Ενεργή'}</span>
-              <strong class="hist-total">${money(o.total)}</strong>
+              ${cancelled
+                ? '<span class="badge" style="background:var(--danger); color:#fff; border-color:var(--danger);">Ακυρωμένη</span>'
+                : `<span class="badge ${done ? 'badge-success' : 'badge-warning'}">${done ? 'Ολοκληρωμένη' : 'Ενεργή'}</span>`}
+              <strong class="hist-total" ${cancelled ? 'style="text-decoration:line-through; opacity:0.6;"' : ''}>${money(o.total)}</strong>
             </summary>
             <div class="hist-body">
               <ul class="order-items">${itemsListHtml(o)}</ul>
               <div class="hist-foot">
                 <span class="muted" style="font-size:0.88rem;">Κουζίνα: ${kitchenReady ? '✅ Έτοιμο' : '⏳ Σε εξέλιξη'} · ${(o.items || []).length} είδη</span>
-                <button class="btn btn-ghost" onclick="window.printThermal('${o.firestoreId}', true)">🖨️ Επανεκτύπωση</button>
+                <span style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button class="btn btn-ghost" onclick="window.printThermal('${o.firestoreId}', true)">🖨️ Επανεκτύπωση</button>
+                  ${cancelled
+                    ? `<button class="btn btn-warning" onclick="window.restoreOrder('${o.firestoreId}')">↩️ Επαναφορά</button>`
+                    : `<button class="btn btn-danger" onclick="window.cancelOrder('${o.firestoreId}')">🚫 Ακύρωση</button>`}
+                </span>
               </div>
             </div>
           </details>`;
