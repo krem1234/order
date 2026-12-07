@@ -52,7 +52,9 @@
     onSnapshot(collection(db, "pos_orders"), (snapshot) => {
       orders = [];
       snapshot.forEach((docSnap) => {
-        orders.push({ ...docSnap.data(), firestoreId: docSnap.id });
+        const data = docSnap.data();
+        if (data.status === 'Ακυρωμένη') return; // οι ακυρωμένες δεν εμφανίζονται στην κουζίνα
+        orders.push({ ...data, firestoreId: docSnap.id });
       });
       orders.sort((a, b) => b.id - a.id);
       checkKitchenStatus();
