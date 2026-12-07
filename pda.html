@@ -265,9 +265,7 @@
         groups = modifierGroups.filter(g => productGroupIds.some(id => String(id) === String(g.id) || String(id) === String(g.firestoreId)));
       }
 
-      if (groups.length === 0) {
-        groups = modifierGroups;
-      }
+      // Χωρίς επιλεγμένες ομάδες στο προϊόν => καθόλου τροποποιητές
 
       if (groups.length === 0 || !groups.some(g => g.items && g.items.length > 0)) {
         addToCart(tempProduct.name, tempProduct.price, tempProduct.vat || 13, []);
@@ -298,7 +296,6 @@
 
       let productGroupIds = tempProduct.allowedGroups || [];
       let groups = modifierGroups.filter(g => productGroupIds.some(id => String(id) === String(g.id) || String(id) === String(g.firestoreId)));
-      if (groups.length === 0) groups = modifierGroups;
 
       for (let g of groups) {
         if (g.type === 'single') {
