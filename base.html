@@ -72,6 +72,9 @@
         </div>
       </div>
 
+      <button class="btn btn-block btn-lg" style="margin-bottom:10px;" onclick="window.printDetailedReport()">🧾 Αναλυτική ανά Πελάτη</button>
+      <div class="muted" style="font-size:0.8rem; margin-bottom:12px; text-align:center;">Όνομα → όλα τα προϊόντα που πήρε → σύνολο, για κάθε πελάτη της περιόδου (ισχύουν τα φίλτρα από πάνω).</div>
+
       <div class="modal-actions" style="margin-top:0;">
         <button class="btn btn-ghost btn-lg" onclick="window.closeReportModal()">Κλείσιμο</button>
         <button class="btn btn-success btn-lg" onclick="window.printReport()">🖨️ Εκτύπωση</button>
@@ -578,6 +581,106 @@
       const cfg = getPrn();
       if (await tryDirect(reportLines(report, cfg.width), cfg)) { window.closeReportModal(); return; }
       window.printReportBrowser();
+    };
+
+    // =====================================================
+    // Αναλυτική περιόδου ανά πελάτη: όνομα → προϊόντα → σύνολο
+    // =====================================================
+    window.getDetailedReportData = function() {
+      const fromV = document.getElementById('rep-date-from').value;
+      const toV = document.getElementById('rep-date-to').value;
+      const dateFrom = fromV ? new Date(fromV + 'T00:00:00') : null;
+      const dateTo = toV ? new Date(toV + 'T23:59:59') : null;
+      const selCustomer = document.getElementById('rep-customer-select').value;
+      const selPda = document.getElementById('rep-pda-select').value;
+
+      const byCustomer = {};
+      let grandTotal = 0, grandOrders = 0;
+
+      allOrders.forEach(o => {
+        const d = orderDate(o) || new Date();
+        if (dateFrom && d < dateFrom) return;
+        if (dateTo && d > dateTo) return;
+        if (selCustomer !== 'ALL' && o.customer !== selCustomer) return;
+        if (selPda !== 'ALL' && pdaName(o) !== selPda) return;
+
+        const cname = o.customer || '(χωρίς όνομα)';
+        const c = byCustomer[cname] || (byCustomer[cname] = { name: cname, orders: 0, total: 0, items: {} });
+        c.orders += 1;
+        const orderTotal = Number(o.total || 0);
+        c.total += orderTotal;
+        grandTotal += orderTotal;
+        grandOrders += 1;
+
+        (o.items || []).forEach(i => {
+          const mods = (i.mods && i.mods.length) ? i.mods.join(', ') : '';
+          const key = i.name + '|' + mods;
+          const it = c.items[key] || (c.items[key] = { label: i.name + (mods ? ' (' + mods + ')' : ''), qty: 0, revenue: 0 });
+          it.qty += 1;
+          it.revenue += Number(i.price || 0);
+        });
+      });
+
+      const customers = Object.values(byCustomer).sort((a, b) => a.name.localeCompare(b.name, 'el', { numeric: true }));
+      customers.forEach(c => { c.list = Object.values(c.items).sort((a, b) => a.label.localeCompare(b.label, 'el')); });
+      return { customers, grandTotal, grandOrders, dateFrom: fromV, dateTo: toV, pda: selPda };
+    };
+
+    function detailedLines(r, w) {
+      const dash = { t: '-'.repeat(w) };
+      const dbl = { t: '='.repeat(w) };
+      const L = [{ t: busName, a: 'c', b: true, big: true }, { t: 'ΑΦΜ: ' + busVat, a: 'c' }, { t: 'ΑΝΑΛΥΤΙΚΗ ΑΝΑ ΠΕΛΑΤΗ', a: 'c', b: true }, dash,
+        { t: 'Από: ' + (r.dateFrom || 'Αρχή') }, { t: 'Έως: ' + (r.dateTo || 'Σήμερα') }, { t: 'PDA: ' + (r.pda === 'ALL' ? 'Όλα' : r.pda) }, dbl];
+      if (!r.customers.length) L.push({ t: 'Καμία παραγγελία στην περίοδο' });
+      r.customers.forEach(c => {
+        L.push({ t: c.name, b: true, big: true });
+        c.list.forEach(it => {
+          const price = money(it.revenue);
+          wrap(it.qty + 'x ' + it.label, w - price.length - 1).forEach((ln, k) => L.push({ t: k === 0 ? lr(ln, price, w) : '   ' + ln }));
+        });
+        L.push(dash, { t: lr('ΣΥΝΟΛΟ:', money(c.total), w), b: true }, dbl);
+      });
+      L.push({ t: lr('Πελάτες:', String(r.customers.length), w) }, { t: lr('Παραγγελίες:', String(r.grandOrders), w) }, { t: lr('ΓΕΝΙΚΟ ΣΥΝΟΛΟ:', money(r.grandTotal), w), b: true });
+      return L;
+    }
+
+    window.printDetailedBrowser = function() {
+      const r = window.getDetailedReportData();
+      const row = (l, rt, st) => `<div style="display:flex; justify-content:space-between; gap:6px; margin-bottom:2px; ${st || ''}"><span>${l}</span><span style="white-space:nowrap;">${rt}</span></div>`;
+      const custHtml = r.customers.map(c => `
+        <div style="border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:8px;">
+          <div style="font-size:14px; font-weight:bold; margin-bottom:4px;">${esc(c.name)}</div>
+          ${c.list.map(it => row(esc(it.qty + 'x ' + it.label), money(it.revenue))).join('')}
+          ${row('ΣΥΝΟΛΟ:', money(c.total), 'font-weight:bold; border-top:1px solid #000; margin-top:4px; padding-top:3px;')}
+        </div>`).join('');
+
+      document.getElementById('receipt-print-area').innerHTML = `
+        <div style="font-family:'Courier New', Courier, monospace; width:72mm; margin:0 auto; padding:5px; color:#000; font-size:12px; line-height:1.3;">
+          <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:8px;">
+            <h2 style="margin:0 0 2px 0; font-size:15px; font-weight:bold; text-transform:uppercase;">${esc(busName)}</h2>
+            <div style="font-size:11px;">ΑΦΜ: ${esc(busVat)}</div>
+            <div style="font-size:12px; font-weight:bold; margin-top:4px;">ΑΝΑΛΥΤΙΚΗ ΑΝΑ ΠΕΛΑΤΗ</div>
+          </div>
+          <div style="margin-bottom:8px; border-bottom:1px dashed #000; padding-bottom:6px; font-size:11px;">
+            <div>Από: ${esc(r.dateFrom || 'Αρχή')}</div>
+            <div>Έως: ${esc(r.dateTo || 'Σήμερα')}</div>
+            <div>PDA: ${r.pda === 'ALL' ? 'Όλα' : esc(r.pda)}</div>
+          </div>
+          ${custHtml || '<i>Καμία παραγγελία στην περίοδο</i>'}
+          ${row('Πελάτες:', r.customers.length)}
+          ${row('Παραγγελίες:', r.grandOrders)}
+          ${row('ΓΕΝΙΚΟ ΣΥΝΟΛΟ:', money(r.grandTotal), 'font-size:15px; font-weight:bold; margin-top:4px;')}
+        </div>`;
+      window.print();
+      window.closeReportModal();
+    };
+
+    window.printDetailedReport = async function() {
+      const r = window.getDetailedReportData();
+      if (!r.customers.length) return alert('Δεν υπάρχουν παραγγελίες στην επιλεγμένη περίοδο.');
+      const cfg = getPrn();
+      if (await tryDirect(detailedLines(r, cfg.width), cfg)) { window.closeReportModal(); return; }
+      window.printDetailedBrowser();
     };
 
     // ---- Ρυθμίσεις εκτυπωτή (αποθηκεύονται σε αυτή τη συσκευή) ----
